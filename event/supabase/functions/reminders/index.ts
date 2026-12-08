@@ -52,7 +52,7 @@ Deno.serve(async (req) => {
     if (!due.length) continue;
 
     const { data: regs } = await db.from('registrations').select('user_id').eq('event_id', ev.id).eq('status', 'active');
-    const to = [...new Set((regs ?? []).map((r) => r.user_id as string))];
+    const to = [...new Set((regs ?? []).map((r) => String(r.user_id).split('#')[0]))];
     const r = due[due.length - 1]; // 同時到期只發最接近的一則
     const lines = [`⏰ 活動提醒：${OFFSETS[r].text}`, `【${ev.title}】`, `🕒 ${fmtWhen(ev.start_at)}`];
     if (ev.location) lines.push(`📍 ${ev.location}`);
