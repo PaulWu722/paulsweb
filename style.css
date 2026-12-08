@@ -496,3 +496,8 @@ button.name-chip:active { transform: scale(.96); }
 .sheet-opt.on { background: #eef7f1; box-shadow: inset 0 0 0 1.5px #bfe6cc; }
 .sheet-opt.danger { color: var(--red); background: #fdf1f1; }
 .sheet-cancel { width: 100%; height: 50px; margin-top: 10px; border: 0; border-radius: 14px; background: none; font: inherit; font-size: 16px; font-weight: 600; color: var(--muted); cursor: pointer; }
+
+/* 代他人登記 */
+.proxy-list { margin-top: 16px; border-top: 1px solid var(--line, #eee); padding-top: 12px; }
+.proxy-list .roll a { color: inherit; text-decoration: underline; }
+.notice:not(.ok):not(.warn) { background: #f4f6f8; color: #444; }

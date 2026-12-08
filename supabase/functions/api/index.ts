@@ -78,6 +78,14 @@ const toEvent = (e: Row, regs: Row[] = []) => ({
   total: regs.reduce((n, r) => n + Number(r.count || 1), 0), regCount: regs.length,
 });
 const toPublicReg = (r: Row) => ({ name: r.name, answers: r.answers ?? {}, count: r.count });
+// 代他人登記：user_id = 代填者 LINE userId + '#' + 代號（LINE userId 不含 #）
+const proxyOf = (r: Row, me: string) => String(r.user_id).startsWith(me + '#') ? String(r.user_id).slice(me.length + 1) : null;
+const regUid = (u: User, proxyId: unknown) => {
+  if (proxyId === undefined || proxyId === null || proxyId === '') return u.userId;
+  const p = proxyId === 'new' ? crypto.randomUUID().slice(0, 8) : String(proxyId);
+  if (!/^[\w-]{1,20}$/.test(p)) throw new UserError('代登記資料不正確');
+  return `${u.userId}#${p}`;
+};
 const toReg = (r: Row) => ({
   ...toPublicReg(r), displayName: r.display_name, phone: r.phone ?? '', note: r.note ?? '', createdAt: r.created_at,
 });
@@ -199,6 +207,7 @@ const actions: Record<string, (b: Row, u: User) => Promise<unknown>> = {
     return {
       event: toEvent(ev, regs),
       myReg: mine ? toReg(mine) : null,
+      myProxies: regs.filter((r) => proxyOf(r, u.userId)).map((r) => ({ ...toReg(r), proxyId: proxyOf(r, u.userId) })),
       isOwner,
       list: regs.map(toPublicReg),           // 接龍名單（不含電話）
       regs: isOwner ? regs.map(toReg) : null, // 主辦人完整名單
@@ -233,12 +242,14 @@ const actions: Record<string, (b: Row, u: User) => Promise<unknown>> = {
         answers[q.id] = v;
       } else if (v) answers[q.id] = v;
     }
+    const uid = regUid(u, b.proxyId);
     const name = clip(r.name, 30);
     const phone = clip(r.phone, 20);
     must(await db.rpc('register_event', {
-      p_event_id: ev.id, p_user_id: u.userId, p_display_name: u.displayName,
+      p_event_id: ev.id, p_user_id: uid, p_display_name: u.displayName,
       p_name: name, p_phone: phone, p_count: count, p_note: clip(r.note, 100), p_answers: answers,
     }));
+    if (uid !== u.userId) return {}; // 代他人登記不覆蓋自己的個人資料
     // 記住個人資料（依問題名稱），下次報名自動帶入
     const prof = await getProfile(u.userId);
     const saved = { ...((prof.answers as Row) ?? {}) };
@@ -261,15 +272,15 @@ const actions: Record<string, (b: Row, u: User) => Promise<unknown>> = {
 
   async cancel(b, u) {
     must(await db.from('registrations').update({ status: 'cancelled', updated_at: new Date().toISOString() })
-      .eq('event_id', String(b.id)).eq('user_id', u.userId).eq('status', 'active'));
+      .eq('event_id', String(b.id)).eq('user_id', regUid(u, b.proxyId)).eq('status', 'active'));
     return {};
   },
 
   async myEvents(_b, u) {
     const created = must(await db.from('events').select('*').eq('owner_id', u.userId)) as Row[];
     const myRegs = must(await db.from('registrations').select('event_id')
-      .eq('user_id', u.userId).eq('status', 'active')) as Row[];
-    const joinedIds = myRegs.map((r) => r.event_id as string);
+      .or(`user_id.eq.${u.userId},user_id.like.${u.userId}#*`).eq('status', 'active')) as Row[];
+    const joinedIds = [...new Set(myRegs.map((r) => r.event_id as string))];
     const joined = joinedIds.length
       ? must(await db.from('events').select('*').in('id', joinedIds)) as Row[]
       : [];

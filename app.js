@@ -182,7 +182,8 @@
         const ev = withCount(find(d.id)); const regs = active(d.id);
         const mine = regs.find((r) => r.userId === me.userId) || null;
         const isOwner = ev.ownerId === me.userId;
-        return { event: ev, myReg: mine, isOwner, list: regs, regs: isOwner ? regs : null, profile: mine ? null : prof() };
+        const myProxies = regs.filter((r) => r.userId.startsWith(me.userId + '#')).map((r) => ({ ...r, proxyId: r.userId.slice(me.userId.length + 1) }));
+        return { event: ev, myReg: mine, myProxies, isOwner, list: regs, regs: isOwner ? regs : null, profile: mine ? null : prof() };
       }
       case 'register': {
         const ev = withCount(find(d.id));
@@ -195,12 +196,14 @@
           else if (q.type === 'multi') { const pick = splitMulti(v); if (!pick.length) throw new Error(`請至少勾選一項「${q.label}」`); answers[q.id] = (q.options || []).filter((o) => pick.includes(o)).join('、'); }
           else if (v) answers[q.id] = v;
         }
-        const old = active(d.id).find((r) => r.userId === me.userId);
+        const uid = !d.proxyId ? me.userId : me.userId + '#' + (d.proxyId === 'new' ? Math.random().toString(36).slice(2, 10) : d.proxyId);
+        const old = active(d.id).find((r) => r.userId === uid);
         const extra = count - (old ? Number(old.count || 1) : 0);
         if (Number(ev.capacity) > 0 && ev.total + extra > Number(ev.capacity)) throw new Error(`名額不足（剩 ${Math.max(0, ev.capacity - ev.total + (old ? old.count : 0))} 位）`);
         const reg = { name: d.reg.name, phone: d.reg.phone || '', count, answers, note: '' };
         if (old) Object.assign(old, reg);
-        else db.regs.push({ ...reg, eventId: d.id, userId: me.userId, displayName: me.displayName, status: 'active', createdAt: new Date().toISOString() });
+        else db.regs.push({ ...reg, eventId: d.id, userId: uid, displayName: me.displayName, status: 'active', createdAt: new Date().toISOString() });
+        if (uid !== me.userId) { save(); return {}; }
         const p = prof(); p.name = reg.name; if (reg.phone) p.phone = reg.phone;
         for (const q of ev.questions || []) if (q.type !== 'companions' && answers[q.id]) p.answers[q.label] = answers[q.id];
         db.profiles[me.userId] = p; save(); return {};
@@ -209,10 +212,10 @@
         const ev = find(d.id); if (ev.ownerId !== me.userId) throw new Error('只有主辦人可以刪除');
         db.events = db.events.filter((e) => e.id !== d.id); db.regs = db.regs.filter((r) => r.eventId !== d.id); save(); return {};
       }
-      case 'cancel': { const r = active(d.id).find((x) => x.userId === me.userId); if (r) r.status = 'cancelled'; save(); return {}; }
+      case 'cancel': { const uid = d.proxyId ? me.userId + '#' + d.proxyId : me.userId; const r = active(d.id).find((x) => x.userId === uid); if (r) r.status = 'cancelled'; save(); return {}; }
       case 'myEvents': {
         const created = db.events.filter((e) => e.ownerId === me.userId).map(withCount);
-        const ids = db.regs.filter((r) => r.userId === me.userId && r.status === 'active').map((r) => r.eventId);
+        const ids = db.regs.filter((r) => (r.userId === me.userId || r.userId.startsWith(me.userId + '#')) && r.status === 'active').map((r) => r.eventId);
         return { created, joined: db.events.filter((e) => ids.includes(e.id)).map(withCount) };
       }
       case 'getWall': case 'addPrayer': case 'removePrayer': case 'setPrayerStatus': {
@@ -432,6 +435,7 @@
   const routes = [
     [/^#?\/?$/, pageHome],
     [/^#\/e\/([\w-]+)$/, (id) => pageEvent(id)],
+    [/^#\/e\/([\w-]+)\/for\/([\w-]+)$/, (id, pid) => pageEvent(id, pid)],
     [/^#\/e\/([\w-]+)\/edit$/, (id) => pageEdit(id)],
     [/^#\/e\/([\w-]+)\/manage$/, (id) => pageManage(id)],
     [/^#\/me$/, pageMe],
@@ -880,9 +884,15 @@
     return field(esc(q.label), `<input name="q_${esc(q.id)}" maxlength="100" value="${esc(value || '')}">`, { optional: true });
   }
 
-  async function pageEvent(id) {
-    setTop('活動登記', '#/');
-    const { event: ev, myReg, isOwner, list, profile } = await api('getEvent', { id });
+  async function pageEvent(id, proxyId) {
+    setTop(proxyId ? '幫別人登記' : '活動登記', proxyId ? `#/e/${id}` : '#/');
+    const data = await api('getEvent', { id });
+    const { event: ev, isOwner } = data;
+    const myProxies = data.myProxies || [];
+    // proxyId：無 = 自己；'new' = 新增代登記；其他 = 修改某筆代登記
+    const myReg = proxyId ? myProxies.find((r) => r.proxyId === proxyId) || null : data.myReg;
+    if (proxyId && proxyId !== 'new' && !myReg) { location.hash = `#/e/${id}`; return; }
+    const profile = proxyId ? {} : data.profile;
     const t = themeOf(ev.theme);
     const st = statusOf(ev);
     const cap = Number(ev.capacity) || 0;
@@ -894,6 +904,13 @@
     // 預設值：已登記資料 > 個人資料（依問題名稱比對）
     const pv = profile || {};
     const ans = (q) => (myReg ? myReg.answers?.[q.id] : (q.type === 'companions' ? 0 : pv.answers?.[q.label]));
+    const selfName = proxyId ? '' : state.profile.displayName;
+    const proxyBlock = proxyId ? '' : `
+        <div class="proxy-list">
+          ${myProxies.length ? `<p class="hint">我幫別人登記的（點名字可修改或取消）</p>
+          <ol class="roll" style="--t1:${t.c1}">${myProxies.map((r) => `<li><a href="#/e/${esc(id)}/for/${esc(r.proxyId)}">${esc(lineText(r, qs))}</a></li>`).join('')}</ol>` : ''}
+          ${canSubmit && st.key === 'open' ? `<a class="btn btn-ghost" href="#/e/${esc(id)}/for/new">${ICON.user}幫其他人登記</a>` : ''}
+        </div>`;
 
     $app.innerHTML = `
       <section class="event-hero" style="--t1:${t.c1};--t2:${t.c2}">
@@ -930,28 +947,18 @@
       </section>` : ''}
 
       <form class="card" id="rf" novalidate>
-        <h2 class="card-title">${myReg ? '我的登記' : '我要登記'}</h2>
-        ${myReg ? `<div class="notice ok">${ICON.check}<span>你已完成登記${Number(myReg.count) > 1 ? `（共 ${myReg.count} 人）` : ''}，可以修改或取消。</span></div>` : ''}
+        <h2 class="card-title">${proxyId ? (myReg ? `幫 ${esc(myReg.name)} 登記的資料` : '幫其他人登記') : (myReg ? '我的登記' : '我要登記')}</h2>
+        ${proxyId && !myReg ? `<div class="notice">${ICON.user}<span>填入對方的姓名與資料，登記後只有你能修改或取消。</span></div>` : ''}
+        ${myReg ? `<div class="notice ok">${ICON.check}<span>${proxyId ? '已完成登記' : '你已完成登記'}${Number(myReg.count) > 1 ? `（共 ${myReg.count} 人）` : ''}，可以修改或取消。</span></div>` : ''}
         ${!canSubmit ? `<div class="notice warn">${ICON.lock}<span>目前${st.text}，${myReg ? '無法修改' : '無法登記'}。</span></div>` : ''}
         <fieldset ${canSubmit ? '' : 'disabled'}>
-          ${field('姓名', `<input name="name" maxlength="30" value="${esc(myReg?.name || pv.name || state.profile.displayName)}">`)}
+          ${field('姓名', `<input name="name" maxlength="30" value="${esc(myReg?.name || pv.name || selfName)}">`)}
           ${askPhone ? field('電話', `<input name="phone" type="tel" inputmode="tel" maxlength="20" value="${esc(myReg?.phone || pv.phone || '')}" placeholder="09xx-xxx-xxx">`, { hint: '只有主辦人看得到' }) : ''}
           ${qs.map((q) => questionInput(q, ans(q))).join('')}
         </fieldset>
-        ${canSubmit ? `
-        <label class="switch-row">
-          <span><b>登記後貼出最新接龍</b><small>把累積名單的圖卡貼回聊天室，大家一看就知道誰報了</small></span>
-          <input type="checkbox" id="auto-roll" ${localStorage.getItem('auto-roll') === '0' ? '' : 'checked'}>
-          <span class="switch"></span>
-        </label>` : ''}
         ${myReg ? '<button class="btn-text danger" type="button" id="cancel">取消登記</button>' : ''}
-      </form>
-
-      <section class="card">
-        <h2 class="card-title">接龍名單 <span class="muted">${list.length} 筆 · ${ev.total} 人</span></h2>
-        ${list.length ? `<ol class="roll" style="--t1:${t.c1}">${list.map((r) => `<li>${esc(lineText(r, qs))}</li>`).join('')}</ol>` : '<p class="hint">還沒有人登記，成為第一個吧！</p>'}
-        ${list.length ? `<button class="btn btn-ghost" id="post-roll">${ICON.send}把最新接龍貼到聊天室</button>` : ''}
-      </section>`;
+        ${proxyBlock}
+      </form>`;
 
     setBar(canSubmit ? `<button class="btn" type="button" id="submit" style="--btn:${t.c1}">${esc(myReg ? '更新登記資料' : (ev.buttonText || '我要登記'))}</button>` : '');
 
@@ -970,20 +977,17 @@
       const miss = qs.find((q) => (q.type === 'select' || q.type === 'multi') && !reg.answers[q.id]);
       if (miss) return toast(miss.type === 'multi' ? `請至少勾選一項「${miss.label}」` : `請選擇「${miss.label}」`);
       busy(submit, true, '送出中…');
-      const autoRoll = document.getElementById('auto-roll')?.checked;
-      localStorage.setItem('auto-roll', autoRoll ? '1' : '0');
-      try { await api('register', { id, reg }); }
+      const autoRoll = true; // 登記後一律貼出最新接龍
+      try { await api('register', { id, reg, proxyId }); }
       catch (err) { toast(err.message); busy(submit, false); return; }
       toast(myReg ? '已更新登記' : '登記成功 🎉');
       if (autoRoll) { busy(submit, true, '貼出接龍中…'); try { await postRoll(id); } catch (e) { console.warn(e); } }
-      router();
+      if (proxyId) location.hash = `#/e/${id}`; else router();
     };
-    const pr = document.getElementById('post-roll');
-    if (pr) pr.onclick = async () => { busy(pr, true, '準備中…'); try { await postRoll(id); } catch (e) { toast(e.message); } busy(pr, false); };
     const c = document.getElementById('cancel');
     if (c) c.onclick = async () => {
-      if (!confirm('確定要取消登記嗎？')) return;
-      try { await api('cancel', { id }); toast('已取消登記'); router(); } catch (err) { toast(err.message); }
+      if (!confirm(proxyId ? `確定要取消 ${myReg.name} 的登記嗎？` : '確定要取消登記嗎？')) return;
+      try { await api('cancel', { id, proxyId }); toast('已取消登記'); if (proxyId) location.hash = `#/e/${id}`; else router(); } catch (err) { toast(err.message); }
     };
   }
 
